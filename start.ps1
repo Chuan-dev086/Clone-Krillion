@@ -24,7 +24,7 @@ if (Test-Port $backendPort) {
     Write-Host "Backend already running on port $backendPort - skipping."
 } else {
     Write-Host "Starting backend (dotnet run) on port $backendPort..."
-    Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', "Set-Location -LiteralPath '$root\server'; dotnet run"
+    Start-Process powershell -WindowStyle Minimized -ArgumentList '-Command', "Set-Location -LiteralPath '$root\server'; dotnet run"
 }
 
 # Start frontend if its port is not already listening.
@@ -32,7 +32,7 @@ if (Test-Port $frontendPort) {
     Write-Host "Frontend already running on port $frontendPort - skipping."
 } else {
     Write-Host "Starting frontend (npm run dev) on port $frontendPort..."
-    Start-Process powershell -WindowStyle Minimized -ArgumentList '-NoExit', '-Command', "Set-Location -LiteralPath '$root\client'; npm run dev"
+    Start-Process powershell -WindowStyle Minimized -ArgumentList '-Command', "Set-Location -LiteralPath '$root\client'; npm run dev"
 }
 
 # Wait up to 30s for both ports to respond.
@@ -64,7 +64,7 @@ $bravePaths = @(
 $braveExe = $bravePaths | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($braveExe) {
-    Start-Process -FilePath $braveExe -ArgumentList $frontendUrl
+    Start-Process -FilePath $braveExe -ArgumentList '--new-window',$frontendUrl
 } else {
     Start-Process $frontendUrl
 }
