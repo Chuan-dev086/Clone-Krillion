@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { CSSProperties, FormEvent } from 'react';
 import { getTodayDive, submitDiveAnswer } from './api/dive';
 import type { DiveAnswerResult, DivePrompt, Tier } from './types/dive';
 import './App.css';
@@ -22,6 +22,69 @@ const TIER_DISPLAY: Record<Tier, { emoji: string; rank: number; tone: string }> 
   Missed: { emoji: '🫧', rank: 0, tone: 'missed' },
 };
 
+const OCEAN_ZONES = [
+  { name: 'Sunlight Zone', min: 0, max: 1_000, tone: 'sunlight' },
+  { name: 'Twilight Zone', min: 1_001, max: 2_500, tone: 'twilight' },
+  { name: 'Midnight Zone', min: 2_501, max: 4_500, tone: 'midnight' },
+  { name: 'Abyssal Zone', min: 4_501, max: 6_000, tone: 'abyssal' },
+  { name: 'Hadal Trench', min: 6_001, max: 7_000, tone: 'hadal' },
+] as const;
+
+const BUBBLES = [
+  { left: '6%', size: 8, duration: 11, delay: -2 },
+  { left: '14%', size: 14, duration: 14, delay: -7 },
+  { left: '22%', size: 6, duration: 9, delay: -4 },
+  { left: '31%', size: 11, duration: 13, delay: -9 },
+  { left: '40%', size: 7, duration: 10, delay: -1 },
+  { left: '49%', size: 16, duration: 16, delay: -11 },
+  { left: '58%', size: 9, duration: 12, delay: -5 },
+  { left: '67%', size: 12, duration: 15, delay: -8 },
+  { left: '75%', size: 6, duration: 9.5, delay: -3 },
+  { left: '83%', size: 13, duration: 13.5, delay: -6 },
+  { left: '90%', size: 8, duration: 11.5, delay: -10 },
+  { left: '95%', size: 10, duration: 12.5, delay: -4.5 },
+] as const;
+
+const TIER_LINES: ReadonlyArray<{
+  tier: Tier;
+  label: string;
+  points: number;
+  meters: string;
+  tone: string;
+  top: number;
+  duration: number;
+}> = [
+  { tier: 'Plankton', label: 'PLANKTON', points: 10, meters: '100m', tone: 'plankton', top: 12, duration: 1.1 },
+  { tier: 'Too Clever', label: 'TOO CLEVER', points: 15, meters: '150m', tone: 'clever', top: 28, duration: 1.25 },
+  { tier: 'Schooler', label: 'SCHOOLER', points: 30, meters: '300m', tone: 'schooler', top: 44, duration: 1.45 },
+  { tier: 'Rare', label: 'UNCOMMON', points: 45, meters: '450m', tone: 'rare', top: 60, duration: 1.65 },
+  { tier: 'Deep Cut', label: 'RARE', points: 60, meters: '600m', tone: 'deep-cut', top: 76, duration: 1.85 },
+  { tier: 'One in a Krillion', label: 'ONE IN A KRILLION', points: 100, meters: '1,000m', tone: 'krillion', top: 92, duration: 2 },
+];
+
+const TIER_SUBTITLES: Record<Tier, string> = {
+  Plankton: 'The answer everyone blurts out.',
+  'Too Clever': 'Overthinking it just a little.',
+  Schooler: 'Swimming right with the crowd.',
+  Rare: 'Not the first thought on the dock.',
+  'Deep Cut': 'Now we are getting somewhere dark.',
+  'One in a Krillion': 'Absolute trench legend.',
+  Missed: '',
+};
+
+const CAPSULE_BUBBLES = [
+  { left: '22%', size: 5, delay: 0.05 },
+  { left: '35%', size: 7, delay: 0.12 },
+  { left: '48%', size: 4, delay: 0.02 },
+  { left: '58%', size: 6, delay: 0.16 },
+  { left: '68%', size: 5, delay: 0.09 },
+  { left: '78%', size: 4, delay: 0.2 },
+] as const;
+
+function getZone(meters: number) {
+  return OCEAN_ZONES.find((zone) => meters <= zone.max) ?? OCEAN_ZONES[OCEAN_ZONES.length - 1];
+}
+
 function formatMeters(meters: number): string {
   return meters.toLocaleString('en-US');
 }
@@ -36,6 +99,7 @@ function tierBars(tier: Tier): string {
 }
 
 function buildSpoilerFreeText(results: DiveAnswerResult[], totalMeters: number): string {
+  const zone = getZone(totalMeters);
   const tierLines = results.map((result) => {
     const { emoji } = TIER_DISPLAY[result.tier];
     return `${emoji} ${tierBars(result.tier)}`;
@@ -44,7 +108,7 @@ function buildSpoilerFreeText(results: DiveAnswerResult[], totalMeters: number):
   return [
     'Krillion Daily Dive — Spoiler-Free Result',
     ...tierLines,
-    `Depth: ${formatMeters(totalMeters)} m / ${formatMeters(MAX_DEPTH_METERS)} m`,
+    `Depth: ${formatMeters(totalMeters)} m / ${formatMeters(MAX_DEPTH_METERS)} m (${zone.name})`,
   ].join('\n');
 }
 
@@ -54,6 +118,7 @@ function App() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [phase, setPhase] = useState<Phase>('answering');
+  const [feedbackStage, setFeedbackStage] = useState<'drop' | 'reveal'>('drop');
   const [current, setCurrent] = useState(0);
   const [results, setResults] = useState<DiveAnswerResult[]>([]);
   const [answer, setAnswer] = useState('');
@@ -61,9 +126,16 @@ function App() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [copyStatus, setCopyStatus] = useState<CopyStatus>('idle');
+  const [isDiving, setIsDiving] = useState(false);
+  const [zoneBanner, setZoneBanner] = useState<string | null>(null);
+  const [displayMeters, setDisplayMeters] = useState(0);
 
   // Single-flight guard so rapid clicks or the timeout cannot double-submit.
   const submittingRef = useRef(false);
+  const displayMetersRef = useRef(0);
+  const divingTimerRef = useRef<number | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+  const stageTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -104,6 +176,49 @@ function App() {
           timedOut,
         });
 
+        const prevMeters = results.reduce((sum, result) => sum + result.points, 0) * METERS_PER_POINT;
+        const nextMeters = prevMeters + response.metersAdded;
+
+        if (response.metersAdded > 0) {
+          setIsDiving(true);
+          if (divingTimerRef.current !== null) {
+            window.clearTimeout(divingTimerRef.current);
+          }
+          divingTimerRef.current = window.setTimeout(() => {
+            setIsDiving(false);
+            divingTimerRef.current = null;
+          }, 1000);
+
+          const prevZone = getZone(prevMeters);
+          const nextZone = getZone(nextMeters);
+          if (nextZone.name !== prevZone.name) {
+            setZoneBanner(`↓ Entering ${nextZone.name}`);
+            if (bannerTimerRef.current !== null) {
+              window.clearTimeout(bannerTimerRef.current);
+            }
+            bannerTimerRef.current = window.setTimeout(() => {
+              setZoneBanner(null);
+              bannerTimerRef.current = null;
+            }, 2200);
+          }
+        }
+
+        if (stageTimerRef.current !== null) {
+          window.clearTimeout(stageTimerRef.current);
+          stageTimerRef.current = null;
+        }
+        const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+        if (response.valid && !reducedMotion) {
+          const targetLine = TIER_LINES.find((line) => line.tier === response.tier);
+          setFeedbackStage('drop');
+          stageTimerRef.current = window.setTimeout(() => {
+            setFeedbackStage('reveal');
+            stageTimerRef.current = null;
+          }, Math.round((targetLine?.duration ?? 1.6) * 1000) + 350);
+        } else {
+          setFeedbackStage('reveal');
+        }
+
         setResults((previous) => [
           ...previous,
           {
@@ -122,7 +237,7 @@ function App() {
         setSubmitting(false);
       }
     },
-    [current, prompts],
+    [current, prompts, results],
   );
 
   useEffect(() => {
@@ -159,10 +274,24 @@ function App() {
     void submitCurrent(answer, timeLeftMs <= 0);
   };
 
+  const revealAnswer = () => {
+    if (stageTimerRef.current !== null) {
+      window.clearTimeout(stageTimerRef.current);
+      stageTimerRef.current = null;
+    }
+    setFeedbackStage('reveal');
+  };
+
   const handleNext = () => {
     if (!prompts) {
       return;
     }
+
+    if (stageTimerRef.current !== null) {
+      window.clearTimeout(stageTimerRef.current);
+      stageTimerRef.current = null;
+    }
+    setFeedbackStage('drop');
 
     if (current + 1 >= prompts.length) {
       setPhase('summary');
@@ -176,17 +305,12 @@ function App() {
     setPhase('answering');
   };
 
-  const handleRestart = () => {
-    setCurrent(0);
-    setResults([]);
-    setAnswer('');
-    setSubmitError(null);
-    setTimeLeftMs(QUESTION_MS);
-    setCopyStatus('idle');
-    setPhase('answering');
-  };
-
   const handleReload = () => {
+    if (stageTimerRef.current !== null) {
+      window.clearTimeout(stageTimerRef.current);
+      stageTimerRef.current = null;
+    }
+    setFeedbackStage('drop');
     setPrompts(null);
     setLoadError(null);
     setPhase('answering');
@@ -196,6 +320,10 @@ function App() {
     setSubmitError(null);
     setTimeLeftMs(QUESTION_MS);
     setCopyStatus('idle');
+    setIsDiving(false);
+    setZoneBanner(null);
+    setDisplayMeters(0);
+    displayMetersRef.current = 0;
     setReloadKey((key) => key + 1);
   };
 
@@ -214,8 +342,102 @@ function App() {
   const totalPoints = results.reduce((sum, result) => sum + result.points, 0);
   const totalMeters = totalPoints * METERS_PER_POINT;
   const depthPercent = Math.min(100, (totalMeters / MAX_DEPTH_METERS) * 100);
+  const depthRatio = Math.min(1, totalMeters / MAX_DEPTH_METERS);
+  const currentZone = getZone(totalMeters);
+  const shellStyle = { '--depth-ratio': depthRatio } as CSSProperties;
   const timerPercent = Math.max(0, Math.min(100, (timeLeftMs / QUESTION_MS) * 100));
   const secondsLeft = Math.ceil(timeLeftMs / 1000);
+
+  useEffect(() => {
+    const from = displayMetersRef.current;
+    const to = totalMeters;
+    if (from === to) {
+      return;
+    }
+
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reducedMotion || to === 0) {
+      displayMetersRef.current = to;
+      setDisplayMeters(to);
+      return;
+    }
+
+    const durationMs = 600;
+    const start = performance.now();
+    let frameId = 0;
+
+    const step = (now: number) => {
+      const progress = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      const next = Math.round(from + (to - from) * eased);
+      displayMetersRef.current = next;
+      setDisplayMeters(next);
+
+      if (progress < 1) {
+        frameId = window.requestAnimationFrame(step);
+      }
+    };
+
+    frameId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [totalMeters]);
+
+  useEffect(() => {
+    return () => {
+      if (divingTimerRef.current !== null) {
+        window.clearTimeout(divingTimerRef.current);
+      }
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+      if (stageTimerRef.current !== null) {
+        window.clearTimeout(stageTimerRef.current);
+      }
+    };
+  }, []);
+
+  const rulerStart = Math.max(0, Math.floor((displayMeters - 200) / 100) * 100);
+  const rulerMarks = Array.from({ length: 9 }, (_, index) => rulerStart + index * 100);
+
+  const atmosphereLayer = (
+    <>
+      <div className="god-rays" aria-hidden="true" />
+      <aside className="depth-ruler" aria-hidden="true">
+        {rulerMarks.map((mark) => {
+          const offsetPx = (mark - displayMeters) * 0.42;
+          return (
+            <div
+              key={mark}
+              className="ruler-tick"
+              style={{ transform: `translateY(${offsetPx}px)` }}
+            >
+              <span>{mark === 0 ? '0m' : `-${mark}m`}</span>
+            </div>
+          );
+        })}
+      </aside>
+    </>
+  );
+
+  const bubblesLayer = (
+    <div className={isDiving ? 'bubbles is-diving' : 'bubbles'} aria-hidden="true">
+      {BUBBLES.map((bubble) => (
+        <span
+          key={bubble.left}
+          className="bubble"
+          style={
+            {
+              left: bubble.left,
+              width: `${bubble.size}px`,
+              height: `${bubble.size}px`,
+              '--bubble-duration': `${bubble.duration}s`,
+              animationDelay: `${bubble.delay}s`,
+            } as CSSProperties
+          }
+        />
+      ))}
+    </div>
+  );
 
   if (prompts === null) {
     return (
@@ -262,8 +484,9 @@ function App() {
 
   if (phase === 'summary') {
     return (
-      <main className="app-shell">
+      <main className="app-shell" style={shellStyle}>
         <div className="ocean-glow" aria-hidden="true" />
+        {bubblesLayer}
         <div className="dive-layout">
           <header className="dive-header">
             <div>
@@ -271,8 +494,8 @@ function App() {
               <h1>Your descent, logged</h1>
             </div>
             <div className="depth-chip">
-              <span>Total depth</span>
-              <strong>{formatMeters(totalMeters)} m</strong>
+              <span>{currentZone.name}</span>
+              <strong>{formatMeters(displayMeters)} m</strong>
             </div>
           </header>
 
@@ -283,6 +506,7 @@ function App() {
                 <p className="summary-score">
                   {totalPoints} <span>pts</span>
                 </p>
+                <span className={`zone-badge zone-${currentZone.tone}`}>{currentZone.name}</span>
               </div>
               <div className="summary-actions">
                 <button className="primary-button" type="button" onClick={() => void handleCopy()}>
@@ -292,7 +516,7 @@ function App() {
                       ? 'Copy failed — retry'
                       : 'Copy Spoiler-Free Result'}
                 </button>
-                <button className="ghost-button" type="button" onClick={handleRestart}>
+                <button className="ghost-button" type="button" onClick={handleReload}>
                   Dive again
                 </button>
               </div>
@@ -347,24 +571,58 @@ function App() {
   }
 
   const isFeedback = phase === 'feedback' && currentResult !== undefined;
+  const isDropStage = isFeedback && currentResult.valid && feedbackStage === 'drop';
   const timerDanger = secondsLeft <= 5;
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" style={shellStyle}>
       <div className="ocean-glow" aria-hidden="true" />
+      {atmosphereLayer}
+      {bubblesLayer}
       <div className="dive-layout">
-        <header className="dive-header">
-          <div>
-            <p className="eyebrow">Daily Dive</p>
-            <h1>Krillion Deep-Sea Trivia</h1>
+        {zoneBanner && (
+          <div className={`zone-banner zone-${currentZone.tone}`} role="status" aria-live="polite">
+            {zoneBanner}
           </div>
-          <div className="depth-chip">
+        )}
+        <header className="hud-bar" aria-label="Dive status">
+          <div className="hud-box">
             <span>Depth</span>
-            <strong>{formatMeters(totalMeters)} m</strong>
+            <strong>{formatMeters(displayMeters)}m</strong>
+          </div>
+          <div className="hud-center">
+            <div className="hud-pips" aria-hidden="true">
+              {prompts.map((promptItem, index) => (
+                <span
+                  key={promptItem.id}
+                  className={
+                    index < current
+                      ? 'hud-pip done'
+                      : index === current
+                        ? 'hud-pip active'
+                        : 'hud-pip'
+                  }
+                />
+              ))}
+            </div>
+            <p className="hud-prompt-label">
+              Prompt {current + 1} of {prompts.length}
+            </p>
+          </div>
+          <div className="hud-box hud-box-right">
+            <span>Score</span>
+            <strong>{totalPoints}</strong>
           </div>
         </header>
 
-        <section className="panel depth-panel" aria-label="Depth progress">
+        {!isDropStage && (
+          <section className="panel depth-panel" aria-label="Diving depth meter">
+          <div className="depth-header">
+            <span className={`zone-badge zone-${currentZone.tone}`}>{currentZone.name}</span>
+            <span className="depth-range">
+              {formatMeters(displayMeters)} m / {formatMeters(MAX_DEPTH_METERS)} m
+            </span>
+          </div>
           <div
             className="depth-track"
             role="progressbar"
@@ -375,15 +633,21 @@ function App() {
           >
             <div className="depth-fill" style={{ width: `${depthPercent}%` }} />
           </div>
-          <div className="depth-scale">
-            <span>0 m</span>
-            <span>{formatMeters(totalMeters)} m descended</span>
-            <span>{formatMeters(MAX_DEPTH_METERS)} m</span>
+          <div className="zone-markers" aria-hidden="true">
+            {OCEAN_ZONES.map((zone) => (
+              <span
+                key={zone.name}
+                className={zone.name === currentZone.name ? 'zone-marker active' : 'zone-marker'}
+              >
+                {zone.name.replace(' Zone', '')}
+              </span>
+            ))}
           </div>
-        </section>
+          </section>
+        )}
 
         {!isFeedback ? (
-          <section className="panel question-panel">
+          <section key={current} className="panel question-panel">
             <div className="question-topline">
               <span className="question-count">
                 Question {current + 1} / {prompts.length}
@@ -447,6 +711,104 @@ function App() {
               Blank answers and timeouts score 0. Valid answers climb the rarity tiers.
             </p>
           </section>
+        ) : currentResult.valid ? (
+          feedbackStage === 'drop' ? (
+            <section
+              className="dive-feedback dive-feedback-drop"
+              aria-live="polite"
+              role="button"
+              tabIndex={0}
+              aria-label="Answer diving. Click or press Enter to skip to the result."
+              onClick={revealAnswer}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  revealAnswer();
+                }
+              }}
+            >
+              <div className="dive-feedback-head">
+                <p className="prompt-label">
+                  {currentPrompt?.category} · <span className="dive-feedback-status">Valid answer</span>
+                </p>
+                <span className={`zone-badge zone-${currentZone.tone}`}>{currentZone.name}</span>
+              </div>
+
+              {(() => {
+                const targetLine = TIER_LINES.find((line) => line.tier === currentResult.tier) ?? TIER_LINES[0];
+                return (
+                  <div className="tier-stage tier-stage-open">
+                    <div
+                      className="tier-track"
+                      style={
+                        {
+                          '--target-y': `${targetLine.top}%`,
+                          '--drop-duration': `${targetLine.duration}s`,
+                        } as CSSProperties
+                      }
+                    >
+                      {TIER_LINES.map((line) => (
+                        <div
+                          key={line.tier}
+                          className={`tier-line tier-${line.tone}${currentResult.tier === line.tier ? ' active' : ''}`}
+                          style={{ top: `${line.top}%` }}
+                        >
+                          <span>
+                            {line.label} · {line.points} ({line.meters})
+                          </span>
+                        </div>
+                      ))}
+                      <div
+                        key={`${currentResult.promptId}-capsule`}
+                        className={`answer-capsule tier-${TIER_DISPLAY[currentResult.tier].tone}`}
+                      >
+                        <div className="capsule-bubbles" aria-hidden="true">
+                          {CAPSULE_BUBBLES.map((bubble) => (
+                            <span
+                              key={bubble.left}
+                              style={{
+                                left: bubble.left,
+                                width: `${bubble.size}px`,
+                                height: `${bubble.size}px`,
+                                animationDelay: `${bubble.delay}s`,
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <strong>
+                          &quot;{currentResult.answer.toUpperCase()}&quot;
+                          <span className="capsule-arrow" aria-hidden="true">▼</span>
+                        </strong>
+                        <span className="capsule-readout">
+                          +{currentResult.points} pts · ↓ {formatMeters(currentResult.metersAdded)}m
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </section>
+          ) : (
+            <section
+              key={`${currentResult.promptId}-reveal`}
+              className={`tier-reveal tier-${TIER_DISPLAY[currentResult.tier].tone}`}
+              aria-live="polite"
+            >
+              <span className="reveal-bubble" aria-hidden="true" />
+              <p className="reveal-kicker">{currentPrompt?.category}</p>
+              <h2 className="reveal-title">
+                {TIER_LINES.find((line) => line.tier === currentResult.tier)?.label ?? currentResult.tier}
+              </h2>
+              <p className="reveal-answer">&quot;{currentResult.answer}&quot;</p>
+              <p className="reveal-readout">
+                +{currentResult.points} PTS · sink {formatMeters(currentResult.metersAdded)}m
+              </p>
+              <p className="reveal-subtitle">{TIER_SUBTITLES[currentResult.tier]}</p>
+              <button className="descend-button" type="button" onClick={handleNext} autoFocus>
+                DESCEND ▼
+              </button>
+            </section>
+          )
         ) : (
           <section className="panel feedback-panel" aria-live="polite">
             <div className="question-topline">
@@ -482,8 +844,27 @@ function App() {
               <div className="tier-points">
                 <strong>{currentResult.points}</strong>
                 <span>pts</span>
-                <small>+{formatMeters(currentResult.metersAdded)} m</small>
+                <small className="depth-gained">
+                  {currentResult.metersAdded > 0
+                    ? `↓ +${formatMeters(currentResult.metersAdded)} m`
+                    : '0 m'}
+                </small>
+                <span className={`zone-badge zone-${currentZone.tone}`}>{currentZone.name}</span>
               </div>
+            </div>
+
+            <div className="tier-stage" aria-hidden="true">
+              {TIER_LINES.map((line) => (
+                <div
+                  key={line.tier}
+                  className={`tier-line tier-${line.tone}${currentResult.tier === line.tier ? ' active' : ''}`}
+                  style={{ top: `${line.top}%` }}
+                >
+                  <span>
+                    {line.tier} · {line.points}
+                  </span>
+                </div>
+              ))}
             </div>
 
             {currentResult.sampleRareAnswers.length > 0 && (

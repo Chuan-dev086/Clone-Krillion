@@ -23,14 +23,18 @@ public static class DiveEndpoints
     private static async Task<IResult> GetTodayAsync(IMongoDatabase database)
     {
         // Project only public fields so valid answers never leave the server here.
-        var prompts = await database.GetCollection<PromptDocument>("prompts")
+        // ponytail: in-memory shuffle is fine for small seed pools; switch to $sample if the collection grows large.
+        var allPrompts = await database.GetCollection<PromptDocument>("prompts")
             .Find(FilterDefinition<PromptDocument>.Empty)
-            .SortBy(prompt => prompt.Id)
-            .Limit(DiveSize)
             .Project(prompt => new { prompt.Id, prompt.Category })
             .ToListAsync();
 
-        return Results.Ok(prompts.Select(prompt => new DivePromptResponse(prompt.Id!, prompt.Category)));
+        var prompts = allPrompts
+            .OrderBy(_ => Random.Shared.Next())
+            .Take(DiveSize)
+            .Select(prompt => new DivePromptResponse(prompt.Id!, prompt.Category));
+
+        return Results.Ok(prompts);
     }
 
     private static async Task<IResult> SubmitAsync(
