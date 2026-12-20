@@ -64,7 +64,23 @@ $bravePaths = @(
 $braveExe = $bravePaths | Where-Object { Test-Path $_ } | Select-Object -First 1
 
 if ($braveExe) {
-    Start-Process -FilePath $braveExe -ArgumentList '--new-window',$frontendUrl
+    Start-Process -FilePath $braveExe -ArgumentList '--new-window', '--start-maximized',$frontendUrl
+
+    # Brave ignores --start-maximized when forwarding to a running instance, so maximize the new window directly.
+    if (-not ('Win32.NativeMethods' -as [type])) {
+        Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);'
+    }
+    $braveDeadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $braveDeadline) {
+        $braveWindow = Get-Process -Name brave -ErrorAction SilentlyContinue | Where-Object {
+            $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and ($_.MainWindowTitle -match 'Krillion|localhost:5173')
+        } | Select-Object -First 1
+        if ($braveWindow) {
+            [void][Win32.NativeMethods]::ShowWindow($braveWindow.MainWindowHandle, 3)
+            break
+        }
+        Start-Sleep -Milliseconds 200
+    }
 } else {
     Start-Process $frontendUrl
 }
